@@ -15,6 +15,9 @@ Both APIs share one SQLite database and one set of business rules. The project a
 | SQLite | Database stored in the file `products.db` |
 | Pydantic | Validates request data |
 | Uvicorn | Development server |
+| Pytest | Runs the automated tests |
+| HTTPX | Powers FastAPI's `TestClient` |
+| pytest-cov | Measures test coverage |
 
 ## Project Structure
 
@@ -41,6 +44,14 @@ graphql/
 │       ├── queries.py             GraphQL queries
 │       ├── mutations.py           GraphQL mutations
 │       └── schema.py              Strawberry schema and /graphql router
+├── tests/
+│   ├── conftest.py                shared fixtures: test database, client, sample data
+│   ├── test_categories.py         REST category tests
+│   ├── test_products.py           REST product tests
+│   ├── test_graphql.py            GraphQL tests
+│   ├── test_mocking.py            unit tests with mocks
+│   └── test_n_plus_one.py         SQL query-count test
+├── pytest.ini
 ├── products.db                    created automatically on first start
 ├── requirements.txt
 ├── .gitignore
@@ -436,6 +447,90 @@ SELECT categories.id, categories.name, categories.description FROM categories WH
 5. Run the same query again. The terminal now shows one `SELECT ... FROM categories WHERE categories.id = ?`
    for every category. That is the N+1 problem.
 6. Undo the change.
+
+## Automated Tests
+
+### Run
+
+```powershell
+pytest
+pytest -v
+pytest --cov=app --cov-report=term-missing
+pytest tests/test_graphql.py
+pytest -k "404"
+```
+
+| Command | What it does |
+|---|---|
+| `pytest` | Runs every test |
+| `pytest -v` | Shows each test name and its result |
+| `pytest --cov=app --cov-report=term-missing` | Also shows coverage and the line numbers that no test ran |
+| `pytest tests/test_graphql.py` | Runs one file |
+| `pytest -k "404"` | Runs only tests whose name contains `404` |
+
+Current result: **33 passed**, **93% coverage** of `app/`.
+
+You will also see one `StarletteDeprecationWarning` about `httpx`. It comes from the Starlette library, not from
+this project, and does not affect the results.
+
+### How the tests are set up (`conftest.py`)
+
+| Fixture | What it gives a test |
+|---|---|
+| `engine` | A new, empty in-memory SQLite database with foreign keys switched on |
+| `client` | A `TestClient` connected to that database through `app.dependency_overrides[get_db]` |
+| `category` | One category, "Electronics", created through the API |
+| `product` | One product, "Laptop", inside that category |
+
+- Every test gets its **own fresh database**, so tests never affect each other and never touch `products.db`.
+- `DATABASE_URL` is set to `sqlite://` before the app is imported, because `main.py` creates tables at import time.
+- `StaticPool` keeps one shared connection. Without it, every new connection to an in-memory database would see
+  a different, empty database.
+- GraphQL gets its session from the same `get_db`, so one override covers REST and GraphQL.
+
+### What is tested
+
+| File | Tests | Valid requests | Invalid requests |
+|---|---|---|---|
+| `test_categories.py` | 7 | create, list, update, delete empty category | duplicate name (409), empty name (422), delete category with products (409) |
+| `test_products.py` | 8 (17 cases) | create, filters, update, delete | bad price or stock (422), unknown product (404), unknown category (404), bad query params (422) |
+| `test_graphql.py` | 5 | `products` query, `createProduct`, GraphQL and REST share data | negative price, unknown product id |
+| `test_mocking.py` | 2 | | service with a fake session, route with a fake service |
+| `test_n_plus_one.py` | 1 (2 cases) | `products` query runs exactly 1 SQL query for 5 and 50 products | |
+
+`@pytest.mark.parametrize` runs the same test with different inputs, so 23 test functions produce 33 test cases.
+
+### API tests and unit tests
+
+- **API tests** (categories, products, GraphQL, N+1) send real requests through the whole app to a real test
+  database.
+- **Unit tests** (`test_mocking.py`) check one piece alone:
+  - `MagicMock` replaces the database session, so `get_product` is tested without any database.
+  - `monkeypatch` replaces `product_service.get_product`, so the route and the 404 handler are tested without the
+    real service.
+
+### What coverage does not include
+
+| Lines not run | Why |
+|---|---|
+| `database.py` `get_db` | Tests replace it with `override_get_db` |
+| GraphQL `categories`, `category`, `productsByCategory`, `productsByPrice`, `productCount` | Only `products` and `product` are tested; the others call the same, already tested services |
+| GraphQL mutations except `createProduct` | Same reason |
+| `main.py` home route | Not part of the product API |
+| `product_service.count_products` | Only used by the untested `productCount` query |
+
+Coverage shows which lines ran, not that they are correct. A line can run in a test whose asserts never check
+its result.
+
+### VS Code
+
+The workspace settings in `.vscode/` enable pytest and use `graphql/.venv`.
+
+- **Testing panel** (beaker icon): run or debug a single test with one click.
+- **Run and Debug panel**:
+  - **Debug API** starts the server with SQL logging and stops at your breakpoints.
+  - **Debug All Tests** runs pytest under the debugger.
+- If tests are not found, run **Python: Select Interpreter** and pick `graphql\.venv\Scripts\python.exe`.
 
 ## Manual Testing Checklist
 
